@@ -156,8 +156,8 @@ KX = [0, 2, 4, 6, 8.5, 11, 13.5, 15, 17, 19.5, 22, 24.5, 27, 29, 31, 33.5, 36,
       38.5, 41, 43, 45, 47, 48.5, 50]
 TOP_Y = [0, 3.4, 6.0, 8.6, 11.8, 15.4, 19.6, 20.8, 21.4, 24.6, 29, 33.2, 38, 39.4,
          40, 43.6, 49, 54.6, 60, 62.2, 63, 64.6, 67, 70]
-WK_Y = [0, 0.8, 2.0, 4.0, 6.6, 9.2, 12, 12.8, 13.2, 15.2, 18, 21, 24.4, 25.4, 26,
-        28, 31.4, 35, 38.8, 40.4, 41, 42, 44, 46]
+WK_Y = [0, 0.9, 2.1, 4.3, 7.0, 9.8, 12.8, 13.6, 14.1, 16.2, 19.2, 22.4, 26.0, 27.1, 27.7,
+        29.8, 33.4, 37.3, 41.3, 43.0, 43.7, 44.7, 46.9, 49]
 
 
 def monotone(xs, ys, step=0.25):
@@ -197,9 +197,10 @@ def pace(t):
     s = svg_open(
         W, H,
         "Pace check: quota used against week elapsed. A dashed even-burn line "
-        "runs from 0,0 to 100,100 with a plus/minus 10 point band. At 50% of the "
-        "week the top-tier bar is at 70% (20 points ahead: back off) and the weekly "
-        "bar is at 46% (on pace). 90% used is a hard stop.",
+        "rises to 100% just before the reset, with a plus/minus 2 point band. At 50% "
+        "of the week the top-tier bar is at 70% (20 points ahead: back off) and the "
+        "weekly bar is at 49% (on pace). A bar at 90% that is also ahead of the "
+        "line stops spending.",
     )
     s.append(base_style(t, """
 .tick { font-size: 22px; font-variant-numeric: tabular-nums; }
@@ -221,15 +222,15 @@ def pace(t):
     # Axes (baseline + y axis), one step stronger
     s.append(f'<path d="M{X0} {YT} V{YB} H{X1}" fill="none" stroke="{t["axis"]}" stroke-width="1.5"/>')
 
-    # +/-10 pt band around the even-burn line
-    band = [(0, 0), (0, 10), (90, 100), (100, 100), (100, 90), (10, 0)]
+    # +/-2 pt band around the even-burn line (pace.py --margin default)
+    band = [(0, 0), (0, 2), (98, 100), (100, 100), (100, 98), (2, 0)]
     d = "M" + " L".join(f"{px(x):.1f} {py(y):.1f}" for x, y in band) + " Z"
     s.append(f'<path class="avoid-soft" d="{d}" fill="{t["band"]}" fill-opacity="{t["band_op"]}"/>')
 
     # Band edges as invisible geometry for the collision check only
     s.append(f'<g class="avoid" fill="none" stroke="none">'
-             f'<line x1="{px(0):.1f}" y1="{py(10):.1f}" x2="{px(90):.1f}" y2="{py(100):.1f}"/>'
-             f'<line x1="{px(10):.1f}" y1="{py(0):.1f}" x2="{px(100):.1f}" y2="{py(90):.1f}"/></g>')
+             f'<line x1="{px(0):.1f}" y1="{py(2):.1f}" x2="{px(98):.1f}" y2="{py(100):.1f}"/>'
+             f'<line x1="{px(2):.1f}" y1="{py(0):.1f}" x2="{px(100):.1f}" y2="{py(98):.1f}"/></g>')
 
     # 90% threshold: solid, neutral
     s.append(f'<line class="avoid" x1="{X0}" y1="{py(90):.1f}" x2="{X1}" y2="{py(90):.1f}" '
@@ -241,8 +242,8 @@ def pace(t):
 
     # Trajectories
     top = monotone(KX, TOP_Y)      # ends at 70
-    wk = monotone(KX, WK_Y)        # ends at 46
-    assert abs(top[-1][1] - 70) < 1e-6 and abs(wk[-1][1] - 46) < 1e-6
+    wk = monotone(KX, WK_Y)        # ends at 49
+    assert abs(top[-1][1] - 70) < 1e-6 and abs(wk[-1][1] - 49) < 1e-6
     for pts in (top, wk):
         assert all(b[0] >= a[0] and b[1] >= a[1] - 1e-9 for a, b in zip(pts, pts[1:])), "non-monotonic"
     for pts, col in ((wk, t["sage"]), (top, t["clay"])):
@@ -263,7 +264,7 @@ def pace(t):
 
     # Direct labels
     # threshold label: above the line, right-aligned short of the band
-    s.append(f'<text class="sans ann tx" x="{px(76):.1f}" y="{py(90) - 14:.1f}" text-anchor="end">90% → stop spending this bar</text>')
+    s.append(f'<text class="sans ann tx" x="{px(76):.1f}" y="{py(90) - 14:.1f}" text-anchor="end">90% and ahead of the line → stop spending this bar</text>')
     # region labels
     s.append(f'<text class="sans ann mu" x="{X0 + 18}" y="{py(57):.1f}">ahead of the line → back off</text>')
     s.append(f'<text class="sans ann mu" x="{X1 - 18}" y="{py(12):.1f}" text-anchor="end">behind the line → room to escalate</text>')
@@ -281,9 +282,9 @@ def pace(t):
     s.append(f'<text class="sans lab tx" x="{tx_ - 18:.1f}" y="{ty_ - 22:.1f}" text-anchor="end">'
              f'<tspan class="labb">top-tier 70%</tspan><tspan class="mu"> · </tspan>'
              f'<tspan class="mono mu">BACK_OFF_TOP</tspan></text>')
-    wx_, wy_ = px(50), py(46)
+    wx_, wy_ = px(50), py(49)
     s.append(f'<text class="sans lab tx" x="{wx_ + 18:.1f}" y="{wy_ + 46:.1f}">'
-             f'<tspan class="labb">weekly 46%</tspan><tspan class="mu"> · on pace</tspan></text>')
+             f'<tspan class="labb">weekly 49%</tspan><tspan class="mu"> · on pace</tspan></text>')
 
     s.append("</svg>")
     return "\n".join(s) + "\n"
@@ -293,14 +294,16 @@ def pace(t):
 # 3. Terminal
 # --------------------------------------------------------------------------
 TERM_LINES = [
-    "$ python3 scripts/pace.py --weekly 46 --top 70 --resets-at 2026-11-25T05:00:00Z",
+    "$ python3 scripts/pace.py --weekly 49 --top 70 --resets-at 2026-11-25T05:00:00Z",
     "window: 50.0% elapsed, resets in 3d 12h",
     "bar        used  line  delta  projected",
-    "weekly      46%   50%     -4        92%",
+    "weekly      49%   50%     -1        98%",
     "top-tier    70%   50%    +20       140%",
     "verdict: BACK_OFF_TOP",
     "action:  Top-tier is burning ahead of the line. Main session delegates more",
     "         to Opus and keeps its context small. No top-tier subagents.",
+    "agents:  up to 7 Opus and 0 top-tier per fan-out",
+    "         (room before back-off: weekly 3 pts, top-tier 0 pts)",
 ]
 
 
@@ -328,9 +331,10 @@ def terminal(t):
     H = first + lh * (len(TERM_LINES) - 1) + 46
     s = svg_open(
         W, H,
-        "Terminal output of pace.py: weekly bar 46% used against a 50% line (on "
+        "Terminal output of pace.py: weekly bar 49% used against a 50% line (on "
         "pace); top-tier bar 70% used, 20 points ahead, projected 140%. "
-        "Verdict: BACK_OFF_TOP.",
+        "Verdict: BACK_OFF_TOP; the next fan-out may start up to 7 Opus and "
+        "no top-tier subagents.",
     )
     s.append(base_style(t, f"""
 .term {{ font-size: 23px; white-space: pre; }}

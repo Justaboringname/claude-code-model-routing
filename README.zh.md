@@ -46,18 +46,20 @@
 
 ## 配速检查
 
-起多个 agent 之前,skill 会把每条额度和匀速线比一下:已用百分比对本周已过百分比。
+目标是把额度用满,在重置前半小时左右刚好用完。没用完的额度会过期作废,提前用完则干不了活。
+
+起多个 agent 之前,skill 会把每条额度和匀速线比一下。匀速线从周初的 0% 匀速涨到重置前半小时的 100%。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/pace-dark.svg">
-  <img src="assets/pace-light.svg" width="100%" alt="额度已用对本周已过的图。虚线对角线是匀速线,上下各有 10 个点的容差带。周中顶配条用到 70%,在容差带上方,结论 BACK_OFF_TOP;周条 46%,在带内,节奏正常。">
+  <img src="assets/pace-light.svg" width="100%" alt="额度已用对本周已过的图。虚线对角线是匀速线,上下各有 2 个点的容差带。周中顶配条用到 70%,在容差带上方,结论 BACK_OFF_TOP;周条 49%,在带内,节奏正常。用到 90% 且超线的条就停止花。">
 </picture>
 
-高出匀速线 10 个点以上就收一收,低于 10 个点以上说明有富余可以升档。脚本把这些归成一个结论:
+高出匀速线 2 个点以上就收一收,低于 2 个点以上说明有富余可以升档。用量读数只到整数百分比,一个点约等于一周里的 1.7 小时,所以 2 个点已经接近读数能做到的最细控制。脚本把这些归成一个结论:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/terminal-dark.svg">
-  <img src="assets/terminal-light.svg" width="100%" alt="pace.py 的终端输出:周中周条 46%、顶配条 70%,结论 BACK_OFF_TOP。">
+  <img src="assets/terminal-light.svg" width="100%" alt="pace.py 的终端输出:周中周条 49%、顶配条 70%,结论 BACK_OFF_TOP,最多开 7 个 Opus、不开顶配子 agent。">
 </picture>
 
 | 结论 | 什么时候 | Claude 怎么做 |
@@ -68,8 +70,8 @@
 | `BACK_OFF_TOP` | 顶配条超前 | 多下放,不开顶配子 agent |
 | `BACK_OFF_ALL` | 周条超前 | 少开 agent,机械活降 effort |
 | `SESSION_FULL` | 5 小时窗口用到 85% 以上 | 等重置再开新一批 agent |
-| `MINIMUM` | 周条用到 90% 以上 | 只做被要求的 |
-| `SWITCH_MAIN` | 顶配条用到 90% 以上 | 建议把主会话切到 Opus |
+| `MINIMUM` | 周条用到 90% 以上且超线 | 只做被要求的 |
+| `SWITCH_MAIN` | 顶配条用到 90% 以上且超线 | 建议把主会话切到 Opus |
 
 ## 安装
 
@@ -77,26 +79,54 @@
 git clone https://github.com/Justaboringname/claude-code-model-routing ~/.claude/skills/model-routing
 ```
 
-开一个新的 Claude Code 会话即可。任务要起子 agent,或者你问到模型分工、额度配速时,skill 会自动加载。
+开一个新的 Claude Code 会话即可。Claude 判断任务要起子 agent,或者你问到模型分工、额度配速时,skill 会自动加载。
 
-想让它对每个任务都生效,在 `~/.claude/CLAUDE.md` 里加一行:
+## 让检查自动发生
 
-```markdown
-起子 agent 或 workflow 之前,先按 `model-routing` skill 查配速、定模型。
+加不加载 skill 由 Claude 自己判断,所以开子 agent 之前仍可能漏掉配速检查。`pace-gate.py` 这个 hook 把检查变成硬规则。在 `~/.claude/settings.json` 的 `hooks.PreToolUse` 里加一项:
+
+```json
+{
+  "matcher": "Agent|Task|Workflow",
+  "hooks": [
+    { "type": "command", "command": "~/.claude/skills/model-routing/scripts/pace-gate.py", "timeout": 5 }
+  ]
+}
 ```
+
+- **30 分钟内没查过:** hook 拦下主会话的 `Agent` 或 `Workflow` 调用,并告诉 Claude 该做什么:读额度条、跑 `pace.py`、原样重试。Claude Code 里会显示一条 `PreToolUse:Agent hook error`,这说明 hook 在正常工作。
+- **查过之后:** 调用照常放行,结论和 agent 上限会加进 Claude 的上下文。
+- **怎么读用量:** 桌面 app 里,Claude 用自带的用量工具读;别的地方它会问你要 `/usage` 里的数;无人值守时改跑 `pace.py --no-usage`,按默认分工走。
+- **它不管的事:**
+  - 不检查子 agent 有没有写模型,也不数 agent 个数。
+  - 从不替你批准调用,权限确认照旧。
+  - 子 agent 内部的调用,以及 `web-fetch`、`claude-code-guide`、`statusline-setup` 这几类 agent,直接放行。
+  - hook 自己出错时也放行。
+
+`pace.py` 在 Claude Code 里每跑一次,会在 `~/.cache/claude-model-routing/` 按会话留一个小记录,hook 就是读它来判断的。带 `--now` 跑不留记录。
 
 ## 单独跑脚本
 
 ```bash
-python3 ~/.claude/skills/model-routing/scripts/pace.py --weekly 46 --top 70 --resets-at 2026-11-25T05:00:00Z
+python3 ~/.claude/skills/model-routing/scripts/pace.py --weekly 49 --top 70 --resets-at 2026-11-25T05:00:00Z
 ```
 
 `--weekly` 填 `/usage` 里的全模型周条,`--top` 填 Fable 条。
 
+输出的最后一行给出下一轮最多开几个子 agent,按「离退让线还剩多少余量」来算:
+
+```text
+agents:  up to 7 Opus and 0 top-tier per fan-out (room before back-off: weekly 3 pts, top-tier 0 pts)
+```
+
 | 参数 | 用途 |
 |:--|:--|
+| `--no-usage` | 读不到用量时用:按默认分工输出(结论 `NO_DATA`,最多 5 个 Opus agent) |
 | `--session`、`--session-resets-at` | 有 5 小时窗口的套餐 |
-| `--margin` | 偏离匀速线多少个点才改结论(默认 10) |
+| `--margin` | 偏离匀速线多少个点才改结论(默认 2) |
+| `--finish-before` | 匀速线在重置前几小时到 100%(默认 0.5) |
+| `--max-agents`、`--share` | 每轮最多开几个 agent(默认 10),以及每轮最多花掉剩余余量的多少(默认 0.25) |
+| `--agent-cost`、`--top-agent-cost` | 单个子 agent 的估算开销:一个 Opus agent 占周额度多少个点(默认 0.1),一个顶配 agent 占顶配额度条多少个点(默认 1.0) |
 | `--json` | 输出 JSON |
 
 需要 Python 3.8 以上,只用标准库。

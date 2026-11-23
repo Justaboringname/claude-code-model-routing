@@ -5,7 +5,7 @@ description: Split Claude Code work between a top-tier main session (Mythos / Fa
 
 # Model routing: top-tier main session, Opus workers
 
-_Last updated: 2026-11-18_
+_Last updated: 2026-11-23_
 
 ## Why two tiers
 
@@ -34,6 +34,7 @@ Rules:
 3. **Opus first, top tier second.** Give the work to Opus. If the result fails acceptance (tests fail, the agent says it is unsure, a spot check finds a mistake), redo that piece in the main session or with a top-tier subagent.
 4. **Top-tier subagents are the exception.** Use one only when the user names it, or when the pace check below says there is room. Say so in one line before spawning.
 5. If the main session is already on Opus, everything runs on Opus and only the pace check applies.
+6. **The user's word wins.** If the user names a model for the subagents, or says subagents should follow the model picker, do that for the session and keep only the pace check.
 
 ## Pace check
 
@@ -49,7 +50,7 @@ Run it before the first spawn of a task, and again before each further fan-out o
    On a plan with a 5-hour window, add `--session <percent> --session-resets-at <time>`.
 3. Follow the verdict.
 
-The script compares each bar with the even-burn line: percent used against percent of the week elapsed. A bar more than 10 points off the line changes the verdict (`--margin` adjusts this).
+The aim is to use the whole quota and run out about half an hour before it resets: unused quota expires, and running out early locks the work. The script compares each bar with the even-burn line, which rises steadily to 100% at the reset minus `--finish-before` (default 0.5 hours). A bar more than 2 points off the line changes the verdict (`--margin` adjusts this). Usage is read in whole percents and one point is about 1.7 hours of a week, so the margin is what sets the real precision, not the half hour.
 
 | Verdict | Meaning | What to do |
 |---|---|---|
@@ -59,11 +60,41 @@ The script compares each bar with the even-burn line: percent used against perce
 | `BACK_OFF_TOP` | Top-tier bar is ahead of the line | Main session delegates more and keeps its context small; no top-tier subagents |
 | `BACK_OFF_ALL` | Weekly bar is ahead of the line | Fewer agents, lower effort on mechanical stages, no top-tier subagents |
 | `SESSION_FULL` | 5-hour window at 85% or more | Finish the current step; hold new fan-outs until it resets |
-| `MINIMUM` | Weekly bar at 90% or more | Only what was asked, no extra fan-out |
-| `SWITCH_MAIN` | Top-tier bar at 90% or more | Suggest the user switch the main session to Opus |
+| `MINIMUM` | Weekly bar at 90% or more and ahead of the line | Only what was asked, no extra fan-out |
+| `SWITCH_MAIN` | Top-tier bar at 90% or more and ahead of the line | Suggest the user switch the main session to Opus |
 
 Report the verdict to the user in one short line when it is anything other than `HOLD`.
 
+## Enforcement hook
+
+`scripts/pace-gate.py` is a `PreToolUse` hook that makes the pace check happen instead of relying on memory. Register it in `~/.claude/settings.json`:
+
+```json
+{ "matcher": "Agent|Task|Workflow",
+  "hooks": [{ "type": "command", "command": "~/.claude/skills/model-routing/scripts/pace-gate.py", "timeout": 5 }] }
+```
+
+- Each `pace.py` run inside Claude Code writes a stamp for the session (`~/.cache/claude-model-routing/<session>.json`). Runs with `--now` don't.
+- A main-session `Agent` or `Workflow` call with no stamp from the last 30 minutes is denied. The reason spells out the steps: read usage, run `pace.py`, retry the same call.
+- With a fresh stamp the call goes through and the verdict and agent cap are added to context. When the main session is top-tier, a reminder to name `opus` is added too. The hook only checks that a pace check ran. It doesn't block a spawn with no `model`.
+- The pass path sets no permission decision, so normal permission prompts still apply.
+- These pass silently: calls made inside subagents and workflow agents, and the `web-fetch`, `claude-code-guide` and `statusline-setup` agent types.
+- Any error in the hook lets the call through.
+
+## How many agents
+
+The script's last line sizes the next fan-out:
+
+```text
+agents:  up to 7 Opus and 0 top-tier per fan-out (room before back-off: weekly 3 pts, top-tier 0 pts)
+```
+
+- Treat both numbers as ceilings for one fan-out (one batch of `Agent` calls, or one workflow). Start fewer when the task needs fewer.
+- Room is how far a bar is from the point where the verdict turns to back-off: the even-burn line plus the margin, and never past 100%. With the default margin of 2, a bar exactly on the line leaves room for about 5 Opus agents. One fan-out may spend a quarter of it (`--share`).
+- The count assumes one Opus subagent costs about 0.1 points of the weekly bar and one top-tier subagent about 1 point of the top-tier bar. These are rough estimates from one Ultra account; set `--agent-cost` and `--top-agent-cost` when your agents are heavier or lighter. `--max-agents` (default 10) caps the result.
+- Top-tier agents are only offered under `ROOM_TOP` and `USE_IT`. `SESSION_FULL` gives 0, `MINIMUM` gives 1, `BACK_OFF_ALL` gives at most 3.
+- Run the script again before each further fan-out: the bars have moved.
+
 ## When usage can't be read
 
-Use the default split and skip the escalations: main session on the top-tier model, every subagent on Opus, no top-tier subagents.
+Use the default split and skip the escalations: main session on the top-tier model, every subagent on Opus, no top-tier subagents. Run `pace.py --no-usage`: it prints that verdict (`NO_DATA`, up to 5 Opus agents per fan-out) and satisfies the hook.
