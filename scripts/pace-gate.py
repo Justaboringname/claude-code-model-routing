@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """PreToolUse hook (Agent | Task | Workflow): make the model-routing pace check run before subagents spawn.
 
-Last updated: 2026-11-23. Part of the model-routing skill; pace.py next to it writes the stamp read here,
-keyed by CLAUDE_CODE_SESSION_ID, under ~/.cache/claude-model-routing/.
+Last updated: 2026-11-24. Part of the model-routing skill; pace.py (and the pace-nudge.py prompt hook, while
+the weekly bar is behind the line) writes the stamp read here, keyed by session, under ~/.cache/claude-model-routing/.
 Register in ~/.claude/settings.json: hooks.PreToolUse, matcher "Agent|Task|Workflow", timeout 5.
 
 - Main-session spawn and no pace check in this session within FRESH_SECONDS -> deny, with the exact steps.
@@ -83,7 +83,11 @@ def main():
     if age is None or age > FRESH_SECONDS:
         last = "none in this session" if age is None else "%d min ago (%s)" % (age // 60, stamp.get("verdict"))
         emit({"permissionDecision": "deny", "permissionDecisionReason": (
-            "[model-routing pace gate] Run the pace check before spawning subagents (last check: %s). "
+            "[model-routing pace gate] First ask whether this needs a subagent at all: if a lookup in a known file "
+            "or a few tool calls would do, do that in the main session and skip both the spawn and the check "
+            "(unless the verdict turns out ROOM_OPUS or prints \"also: ... delegate to Opus proactively\": then sweeps, "
+            "multi-page research, independent reviews and parallel pieces should go to Opus subagents). "
+            "Otherwise run the pace check before spawning (last check: %s). "
             "1) Load and call the usage tool: ToolSearch query \"select:mcp__ccd_session_mgmt__get_usage\", then call it "
             "(weekly all-models %%, weekly top-tier/Fable %%, their reset time, the 5-hour %% and reset if shown). "
             "2) Run: %s --weekly <W> --top <T> --resets-at <ISO> [--session <S> --session-resets-at <ISO>] "
@@ -94,13 +98,17 @@ def main():
             % (last, PACE, PACE))})
     else:
         fan = stamp.get("fanout") or {}
-        note = ("[model-routing] pace check %d min ago: %s; this fan-out up to %s Opus / %s top-tier subagents."
-                % (age // 60, stamp.get("verdict"), fan.get("opus", "?"), fan.get("top_tier", "?")))
+        why = ("weekly quota is behind the line and expires at the reset: delegating real work to Opus is wanted; "
+               "still no spawning just to burn" if stamp.get("proactive")
+               else "a ceiling, not a target: start only the agents the task needs")
+        note = ("[model-routing] pace check %d min ago: %s; this fan-out up to %s Opus / %s top-tier subagents "
+                "(%s)." % (age // 60, stamp.get("verdict"), fan.get("opus", "?"), fan.get("top_tier", "?"), why))
         model = main_model(transcript)
         if any(tier in model for tier in TOP_TIER):
             note += (" Main session is %s: give each spawn model \"opus\" (workflow agent(): {model: 'opus'}) "
                      "unless the user said subagents should follow the model picker." % model)
-        note += " Re-run pace.py before another fan-out of 3+ agents."
+        note += (" The per-turn nudge refreshes this check every turn." if stamp.get("proactive")
+                 else " Re-run pace.py before another fan-out of 3+ agents.")
         emit({"additionalContext": note})
     prune()
 

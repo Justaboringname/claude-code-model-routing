@@ -17,8 +17,11 @@ room left before a bar would cross its back-off threshold.
 
 Inside Claude Code each run (except with --now) records a stamp that the
 pace-gate.py hook next to this script checks before Agent / Workflow calls.
+Each such run also caches its numbers (last_usage.json) for pace-nudge.py,
+the per-prompt hook that flips to proactive Opus delegation while the weekly
+bar is behind the line (verdict ROOM_OPUS, or "proactive" on other verdicts).
 
-Standard library only. Python 3.8+.
+Standard library only. Python 3.8+. Last updated: 2026-11-24.
 """
 import argparse
 import json
@@ -77,6 +80,13 @@ VERDICTS = {
     "ROOM_TOP": "Top-tier is behind the line. Hard subtasks (review, stubborn "
                 "bugs, final synthesis) may go to top-tier subagents. Say so in "
                 "one line first.",
+    "ROOM_OPUS": "The weekly bar is behind the line and the gap expires at the "
+                 "reset. Delegate proactively to Opus subagents: sweeps over "
+                 "several files, logs or long docs, multi-page research, an "
+                 "independent review or verification before calling non-trivial "
+                 "work done, and independent pieces in parallel. Still no "
+                 "spawning for chat, one-line fixes or single lookups. No "
+                 "top-tier subagents.",
     "HOLD": "On pace. Default split: main on the top-tier model, subagents on Opus.",
     "NO_DATA": "Usage unknown. Default split: main on the top-tier model, every "
                "subagent on Opus, no top-tier subagents.",
@@ -86,25 +96,50 @@ VERDICTS = {
 NO_DATA_AGENTS = 5
 
 
-def write_stamp(out):
+def state_dir():
+    return os.environ.get("MODEL_ROUTING_STATE_DIR") or os.path.join(
+        os.path.expanduser("~"), ".cache", "claude-model-routing")
+
+
+def _write_json(name, payload):
+    folder = state_dir()
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name)
+    with open(path + ".tmp", "w") as fh:
+        json.dump(payload, fh)
+    os.replace(path + ".tmp", path)
+
+
+def write_stamp(out, session=None):
     """Record this check for the pace-gate hook, keyed by the Claude Code session.
 
-    Only runs inside Claude Code (CLAUDE_CODE_SESSION_ID set). The hook lets
-    Agent / Workflow calls through while a stamp is fresh. Failures are ignored:
-    the check itself already printed.
+    `session` defaults to CLAUDE_CODE_SESSION_ID, so it only runs inside Claude
+    Code. The hook lets Agent / Workflow calls through while a stamp is fresh.
+    Failures are ignored: the check itself already printed.
     """
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    session = session or os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not session or not session.replace("-", "").isalnum():
         return
-    folder = os.environ.get("MODEL_ROUTING_STATE_DIR") or os.path.join(
-        os.path.expanduser("~"), ".cache", "claude-model-routing")
     try:
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, session + ".json")
-        with open(path + ".tmp", "w") as fh:
-            json.dump({"at": time.time(), "verdict": out["verdict"],
-                       "fanout": out["fanout"]}, fh)
-        os.replace(path + ".tmp", path)
+        _write_json(session + ".json", {
+            "at": time.time(), "verdict": out["verdict"], "fanout": out["fanout"],
+            "proactive": bool(out.get("proactive"))})
+    except OSError:
+        pass
+
+
+def write_usage_cache(weekly, top, resets, session=None):
+    """Cache the numbers this run was given, for pace-nudge.py. Failures are ignored.
+
+    Like the stamp, only inside Claude Code: a run typed in a terminal (say, the README example)
+    must not stand in for the real bars.
+    """
+    if not os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        return
+    try:
+        _write_json("last_usage.json", {
+            "at": time.time(), "weekly": weekly, "top": top,
+            "resets_at": resets.isoformat(), "session": session})
     except OSError:
         pass
 
@@ -113,9 +148,12 @@ def decide(weekly, top, line, remaining_days, margin, session=None):
     """`line` is the percent the even-burn target says should be used by now.
 
     The 90% walls fire only for a bar that is also ahead of the line: on pace,
-    every bar passes 90% late in the week, and that is the plan.
+    every bar passes 90% late in the week, and that is the plan. `top` may be
+    None (top-tier bar unknown): its checks are skipped and no top-tier
+    escalation is offered.
     """
-    if top >= 90 and top - line > margin:
+    known = top is not None
+    if known and top >= 90 and top - line > margin:
         return "SWITCH_MAIN"
     if weekly >= 90 and weekly - line > margin:
         return "MINIMUM"
@@ -123,13 +161,21 @@ def decide(weekly, top, line, remaining_days, margin, session=None):
         return "SESSION_FULL"
     if weekly - line > margin:
         return "BACK_OFF_ALL"
-    if top - line > margin:
+    if known and top - line > margin:
         return "BACK_OFF_TOP"
-    if remaining_days <= 1.0 and top < 70:
+    if known and remaining_days <= 1.0 and top < 70:
         return "USE_IT"
-    if line - top > margin:
+    if known and line - top > margin:
         return "ROOM_TOP"
+    if line - weekly > margin:
+        return "ROOM_OPUS"
     return "HOLD"
+
+
+# Verdicts under which a weekly bar behind the line still means "delegate to
+# Opus proactively". The others either already say so (ROOM_OPUS) or say to
+# hold back for a reason the weekly gap doesn't override.
+PROACTIVE_OK = ("ROOM_OPUS", "ROOM_TOP", "USE_IT", "BACK_OFF_TOP", "SWITCH_MAIN")
 
 
 def fanout(verdict, weekly, top, line, margin, share, cost, top_cost, cap):
@@ -144,7 +190,8 @@ def fanout(verdict, weekly, top, line, margin, share, cost, top_cost, cap):
     """
     ceiling = min(line + margin, 100.0)
     room_w = max(0.0, ceiling - weekly)
-    room_t = max(0.0, (100.0 if verdict == "USE_IT" else ceiling) - top)
+    room_t = 0.0 if top is None else max(
+        0.0, (100.0 if verdict == "USE_IT" else ceiling) - top)
     if verdict == "SESSION_FULL":
         return 0, 0, room_w, room_t
     if verdict == "MINIMUM":
@@ -158,6 +205,55 @@ def fanout(verdict, weekly, top, line, margin, share, cost, top_cost, cap):
         top_n = min(int(room_t * share / top_cost),
                     int(room_w * share / (top_cost * 0.5)), cap)
     return min(opus, cap), max(0, top_n), room_w, room_t
+
+
+def check(weekly, top, resets, now=None, window_days=7.0, finish_before=0.5,
+          margin=2.0, session=None, share=0.25, agent_cost=0.1,
+          top_agent_cost=1.0, max_agents=10):
+    """The pace check as a dict. Shared by main() and pace-nudge.py.
+
+    `top` may be None when the top-tier bar is unknown. Raises ValueError when
+    `resets` is not within the next window or the window is shorter than
+    `finish_before`.
+    """
+    now = now or datetime.now(timezone.utc)
+    window = timedelta(days=window_days)
+    left = resets - now
+    if left > window or left.total_seconds() < 0:
+        raise ValueError("--resets-at must be within the next %g days" % window_days)
+    target = window - timedelta(hours=finish_before)
+    if target.total_seconds() <= 0:
+        raise ValueError("--finish-before must be shorter than the window")
+    elapsed = 1.0 - left / window
+    # The even-burn line reaches 100% finish_before hours ahead of the reset.
+    line = min(100.0, 100.0 * (window - left) / target)
+
+    def row(name, used):
+        projected = used / elapsed if elapsed >= 0.05 else None
+        return {"bar": name, "used": used, "line": round(line, 1),
+                "delta": round(used - line, 1) + 0.0,  # + 0.0 turns -0.0 into 0.0
+                "projected": None if projected is None else round(projected, 1)}
+
+    rows = [row("weekly", weekly)]
+    if top is not None:
+        rows.append(row("top-tier", top))
+    verdict = decide(weekly, top, line, left / timedelta(days=1), margin, session)
+    opus_n, top_n, room_w, room_t = fanout(
+        verdict, weekly, top, line, margin, share, agent_cost, top_agent_cost,
+        max_agents)
+    behind = line - weekly
+    out = {"elapsed_percent": round(100.0 * elapsed, 1), "resets_in": span(left),
+           "line": round(line, 1), "bars": rows, "verdict": verdict,
+           "action": VERDICTS[verdict],
+           # A nearly full 5-hour window blocks the push whatever the verdict says.
+           "proactive": (behind > margin and verdict in PROACTIVE_OK
+                         and not (session is not None and session >= 85)),
+           "weekly_behind": round(behind, 1) + 0.0,
+           "fanout": {"opus": opus_n, "top_tier": top_n,
+                      "room_weekly": round(room_w, 1), "room_top": round(room_t, 1)}}
+    if session is not None:
+        out["session"] = {"used": session}
+    return out
 
 
 def main(argv=None):
@@ -214,39 +310,21 @@ def main(argv=None):
 
     now = parse_time(args.now) if args.now else datetime.now(timezone.utc)
     resets = parse_time(args.resets_at)
-    window = timedelta(days=args.window_days)
-    left = resets - now
-    if left > window or left.total_seconds() < 0:
-        ap.error("--resets-at must be within the next %g days" % args.window_days)
-    target = window - timedelta(hours=args.finish_before)
-    if target.total_seconds() <= 0:
-        ap.error("--finish-before must be shorter than the window")
-    elapsed = 1.0 - left / window
-    # The even-burn line reaches 100% --finish-before hours ahead of the reset.
-    line = min(100.0, 100.0 * (window - left) / target)
-
-    def row(name, used):
-        projected = used / elapsed if elapsed >= 0.05 else None
-        return {"bar": name, "used": used, "line": round(line, 1),
-                "delta": round(used - line, 1) + 0.0,  # + 0.0 turns -0.0 into 0.0
-                "projected": None if projected is None else round(projected, 1)}
-
-    rows = [row("weekly", args.weekly), row("top-tier", args.top)]
-    verdict = decide(args.weekly, args.top, line, left / timedelta(days=1),
-                     args.margin, args.session)
-    opus_n, top_n, room_w, room_t = fanout(
-        verdict, args.weekly, args.top, line, args.margin, args.share,
-        args.agent_cost, args.top_agent_cost, args.max_agents)
-    out = {"elapsed_percent": round(100.0 * elapsed, 1), "resets_in": span(left),
-           "bars": rows, "verdict": verdict, "action": VERDICTS[verdict],
-           "fanout": {"opus": opus_n, "top_tier": top_n,
-                      "room_weekly": round(room_w, 1), "room_top": round(room_t, 1)}}
-    if args.session is not None:
-        out["session"] = {"used": args.session}
-        if args.session_resets_at:
-            out["session"]["resets_in"] = span(parse_time(args.session_resets_at) - now)
+    try:
+        out = check(args.weekly, args.top, resets, now, window_days=args.window_days,
+                    finish_before=args.finish_before, margin=args.margin,
+                    session=args.session, share=args.share, agent_cost=args.agent_cost,
+                    top_agent_cost=args.top_agent_cost, max_agents=args.max_agents)
+    except ValueError as err:
+        ap.error(str(err))
+    rows, verdict = out["bars"], out["verdict"]
+    opus_n, top_n = out["fanout"]["opus"], out["fanout"]["top_tier"]
+    room_w, room_t = out["fanout"]["room_weekly"], out["fanout"]["room_top"]
+    if args.session is not None and args.session_resets_at:
+        out["session"]["resets_in"] = span(parse_time(args.session_resets_at) - now)
     if not args.now:
         write_stamp(out)
+        write_usage_cache(args.weekly, args.top, resets, args.session)
 
     if args.json:
         json.dump(out, sys.stdout, indent=2)
@@ -265,6 +343,9 @@ def main(argv=None):
         print("session   %4.0f%%%s" % (args.session, tail))
     print("verdict: %s" % verdict)
     print("action:  %s" % VERDICTS[verdict])
+    if out["proactive"] and verdict != "ROOM_OPUS":
+        print("also:    weekly bar %.0f pts behind the line: delegate to Opus "
+              "proactively, as under ROOM_OPUS" % out["weekly_behind"])
     print("agents:  up to %d Opus and %d top-tier per fan-out "
           "(room before back-off: weekly %.0f pts, top-tier %.0f pts)"
           % (opus_n, top_n, room_w, room_t))

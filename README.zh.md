@@ -66,12 +66,15 @@
 |:--|:--|:--|
 | `HOLD` | 两条都在容差内 | 照常分工 |
 | `ROOM_TOP` | 顶配条落后于匀速线 | 难的子任务可以交给顶配子 agent |
+| `ROOM_OPUS` | 周条落后于匀速线,顶配条正常 | 主动派 Opus:排查、调研、独立复核、可并行的块 |
 | `USE_IT` | 离重置不到一天,顶配额度还有剩 | 放开升档,不用就过期了 |
 | `BACK_OFF_TOP` | 顶配条超前 | 多下放,不开顶配子 agent |
 | `BACK_OFF_ALL` | 周条超前 | 少开 agent,机械活降 effort |
 | `SESSION_FULL` | 5 小时窗口用到 85% 以上 | 等重置再开新一批 agent |
 | `MINIMUM` | 周条用到 90% 以上且超线 | 只做被要求的 |
 | `SWITCH_MAIN` | 顶配条用到 90% 以上且超线 | 建议把主会话切到 Opus |
+
+结论是 `ROOM_TOP`、`USE_IT`、`BACK_OFF_TOP` 或 `SWITCH_MAIN`、同时周条又落后时,脚本会多打一行 `also:`,表示 `ROOM_OPUS` 里关于 Opus 的那部分也适用。
 
 ## 安装
 
@@ -104,6 +107,23 @@ git clone https://github.com/Justaboringname/claude-code-model-routing ~/.claude
   - hook 自己出错时也放行。
 
 `pace.py` 在 Claude Code 里每跑一次,会在 `~/.cache/claude-model-routing/` 按会话留一个小记录,hook 就是读它来判断的。带 `--now` 跑不留记录。
+
+## 额度要过期时主动推
+
+上面的 gate 只在 Claude 已经决定开子 agent 时才跑,所以只能拦,不能催。周条落后于匀速线时,差出来的那部分到重置就作废,却没有任何东西提醒 Claude 去用。`pace-nudge.py` 这个 hook 补上这一环。在 `hooks.UserPromptSubmit` 里加一项:
+
+```json
+{
+  "matcher": "",
+  "hooks": [
+    { "type": "command", "command": "~/.claude/skills/model-routing/scripts/pace-nudge.py", "timeout": 5 }
+  ]
+}
+```
+
+- **数据从哪来:** Claude Code 里最近一次 `pace.py` 的输入(缓存在 `last_usage.json`),以及 `MODEL_ROUTING_USAGE_FILES` 里列出的 JSON 文件,格式是 `{"weekly": {"usedPct", "resetsAt"}, "fetchedAt"}`。默认读 [Claude Code Token Counter](https://github.com/Justaboringname/claude-code-codex-token-counter) 的缓存,它每分钟刷新一次。超过 45 分钟的读数不用;5 小时窗口的新鲜读数到了 85% 以上时,整个提醒也不出。
+- **周条落后时:** 每条消息前面加一小段提示,把默认做法从「需要才开」翻成「能派就派 Opus」:排查和多页调研交给 Opus 子 agent,不算小的改动在说「做完」之前开一个 Opus 独立复核,独立的块并行跑。闲聊、一行修改、单次查找仍在主会话做。这段提示同时算作配速检查,gate 会直接放行。
+- **其他情况,** 或者没有新鲜数据时,它什么都不输出。
 
 ## 单独跑脚本
 
