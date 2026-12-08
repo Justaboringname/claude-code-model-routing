@@ -5,7 +5,7 @@ description: Split Claude Code work between a top-tier main session (Mythos / Fa
 
 # Model routing: top-tier main session, Opus workers
 
-_Last updated: 2026-11-24_
+_Last updated: 2026-12-08_
 
 ## Why two tiers
 
@@ -95,8 +95,10 @@ The gate only fires once the model has already reached for `Agent`, so on its ow
   "hooks": [{ "type": "command", "command": "~/.claude/skills/model-routing/scripts/pace-nudge.py", "timeout": 5 }] }
 ```
 
-- It reads the freshest usage it can find: `last_usage.json`, which `pace.py` runs inside Claude Code (without `--now`) write next to the stamps, and the files in `MODEL_ROUTING_USAGE_FILES` (default: the Claude Code Token Counter app's `claude_quota.json`, which refreshes every minute and has the weekly bar but not the top-tier one). Each source is parsed on its own; readings older than 45 minutes or more than 5 minutes in the future are ignored, and a top-tier number counts only if it is that fresh and from the same week (the top-tier bar only rises, so an old reading would wrongly allow top-tier agents).
+- It reads the freshest usage it can find: `last_usage.json`, which `pace.py` runs inside Claude Code (without `--now`) write next to the stamps, and the files in `MODEL_ROUTING_USAGE_FILES` (default: the Claude Code Token Counter app's `claude_quota.json`, which refreshes every minute and has the weekly bar but not the top-tier one). Each source is parsed on its own; readings older than 45 minutes or more than 5 minutes in the future are ignored, and a top-tier number from those sources counts only if it is that fresh and from the same week (the top-tier bar only rises, so an old reading would wrongly allow top-tier agents).
 - While the weekly bar is more than the margin behind the line (and no fresh 5-hour reading is at 85% or more), it adds the `ROOM_OPUS` instructions, the agent cap and, under another verdict, that verdict's own action (top-tier allowance under `ROOM_TOP` / `USE_IT`, the switch suggestion under `SWITCH_MAIN`) to the turn, and writes the session's pace stamp, so the gate lets the spawn through without another check.
+- It reads the top-tier bar from Token Counter's `week_meters.json` too (`MODEL_ROUTING_METERS_FILES`), using only the entry keyed by the current week's start and assuming the top tier is 50% of the weekly allowance. That file changes only when its numbers do, so it may be hours old and read low. It is used only to spot a bar that is ahead, never to grant top-tier agents on its own: if it alone would give `ROOM_TOP` or `USE_IT`, the top-tier bar counts as unknown.
+- While the top-tier bar is more than the margin ahead of its line (and below 100%), the main session is known to run on a top-tier model, the week is at least 5% gone, the weekly bar isn't ahead and the 5-hour window is below 85%, it adds a second note: almost all top-tier spend is the main session's own context, so hand sweeps, long documents, research and mechanical implementation to Opus, read slices instead of whole files, keep big tool output out of the context. It says when the bar runs out at this pace. The first time in a session it asks the model to tell the user, in one line, that routine work could move to Opus in the model picker; later turns say not to repeat it (`<session>.top-warned.json`). It never switches the model. This note alone writes no pace stamp, so the gate still asks for a `pace.py` run before a spawn.
 - Otherwise it prints nothing, removes a leftover proactive stamp for the session, and rule 0's need-only default applies. It fails open.
 
 ## How many agents
