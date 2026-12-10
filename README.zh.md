@@ -135,6 +135,11 @@ python3 ~/.claude/skills/model-routing/scripts/pace.py --set-finish-at 2026-11-2
 
 它存在 skill 目录下的 `finish_at.json` 里,对之后的每次检查都生效,两个 hook 也算在内。条件是它落在本周之内而且还没过。过了之后自动失效,匀速线回到重置点,不用清理。预测值也按截止点算。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/deadline-dark.svg">
+  <img src="assets/deadline-light.svg" width="100%" alt="设了提前截止点之后,额度已用对本周已过的图。虚线匀速线改在你离开的时候到 100%,大约是一周过了三分之二,而不是等到重置;之后的几天标成不在。周条 35%,按重置算节奏正常,按提前截止线落后 19 个点;顶配条节奏正常或读不到时,结论是 ROOM_OPUS。">
+</picture>
+
 ## 单独跑脚本
 
 ```bash

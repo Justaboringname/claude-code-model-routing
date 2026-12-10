@@ -133,6 +133,11 @@ python3 ~/.claude/skills/model-routing/scripts/pace.py --set-finish-at 2026-11-2
 
 It is saved in `finish_at.json` in the skill folder and applies to every check, both hooks included, while it lies inside the current week and has not passed. After that it is ignored and the line goes back to the reset, so there is nothing to clean up. Projections are for the deadline too.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/deadline-dark.svg">
+  <img src="assets/deadline-light.svg" width="100%" alt="Chart of quota used against week elapsed with an early deadline. The dashed even-burn line reaches 100% when you leave, about two thirds into the week, instead of at the reset, and the days after that are shaded as away. A weekly bar at 35% is on pace for the reset but 19 points behind the early line: verdict ROOM_OPUS while the top-tier bar is on pace or unknown.">
+</picture>
+
 ## Run the script yourself
 
 ```bash

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the six README SVGs (hero / pace / terminal x dark / light).
+"""Generate the eight README SVGs (hero / pace / deadline / terminal x dark / light).
 
 One layout function per image, fed a theme dict, so the dark and light
 variants share geometry exactly and differ only in colour.
@@ -192,6 +192,47 @@ def monotone(xs, ys, step=0.25):
     return out
 
 
+def frame(t, vtop):
+    """Gridlines and axes. Vertical gridlines stop at `vtop` percent."""
+    s = [f'<g stroke="{t["grid"]}" stroke-width="1.5" fill="none">']
+    for v in (25, 50, 75):
+        s.append(f'<line x1="{X0}" y1="{py(v):.1f}" x2="{X1}" y2="{py(v):.1f}"/>')
+    for v in (25, 50, 75, 100):
+        s.append(f'<line x1="{px(v):.1f}" y1="{py(vtop):.1f}" x2="{px(v):.1f}" y2="{YB}"/>')
+    s.append("</g>")
+    # Axes (baseline + y axis), one step stronger
+    s.append(f'<path d="M{X0} {YT} V{YB} H{X1}" fill="none" stroke="{t["axis"]}" stroke-width="1.5"/>')
+    return s
+
+
+def ticks():
+    s = []
+    for v in (0, 25, 50, 75, 100):
+        s.append(f'<text class="sans tick mu" x="{X0 - 16}" y="{py(v) + 8:.1f}" text-anchor="end">{v}%</text>')
+        s.append(f'<text class="sans tick mu" x="{px(v):.1f}" y="{YB + 38}" text-anchor="middle">{v}%</text>')
+    s.append(f'<text class="sans axt mu" x="40" y="54">quota used</text>')
+    s.append(f'<text class="sans axt mu" x="{X1}" y="528" text-anchor="end">week elapsed</text>')
+    return s
+
+
+def along(x, y, x_end, y_end, text, fill, gap=10):
+    """`text` rotated along the line from the origin to (x_end, y_end), centred above the point (x, y) on it."""
+    ang = math.degrees(math.atan2(py(0) - py(y_end), px(x_end) - px(0)))
+    nx, ny = -math.sin(math.radians(ang)), -math.cos(math.radians(ang))
+    lx, ly = px(x) + nx * gap, py(y) + ny * gap
+    return (f'<text class="sans axt" fill="{fill}" x="{lx:.1f}" y="{ly:.1f}" text-anchor="middle" '
+            f'transform="rotate({-ang:.2f} {lx:.1f} {ly:.1f})">{text}</text>')
+
+
+CHART_STYLE = """
+.tick { font-size: 22px; font-variant-numeric: tabular-nums; }
+.axt { font-size: 22px; }
+.ann { font-size: 24px; }
+.lab { font-size: 24px; }
+.labb { font-weight: 600; }
+"""
+
+
 def pace(t):
     W, H = 1280, 560
     s = svg_open(
@@ -202,25 +243,12 @@ def pace(t):
         "weekly bar is at 49% (on pace). A bar at 90% that is also ahead of the "
         "line stops spending.",
     )
-    s.append(base_style(t, """
-.tick { font-size: 22px; font-variant-numeric: tabular-nums; }
-.axt { font-size: 22px; }
-.ann { font-size: 24px; }
-.lab { font-size: 24px; }
-.labb { font-weight: 600; }
-"""))
+    s.append(base_style(t, CHART_STYLE))
     s.append(card(W, H, t))
 
-    # Gridlines (solid, recessive) at 0/25/50/75/100
-    s.append(f'<g stroke="{t["grid"]}" stroke-width="1.5" fill="none">')
-    for v in (25, 50, 75):
-        s.append(f'<line x1="{X0}" y1="{py(v):.1f}" x2="{X1}" y2="{py(v):.1f}"/>')
-    # vertical gridlines stop at the 90% rule; the strip above it stays clear for its label
-    for v in (25, 50, 75, 100):
-        s.append(f'<line x1="{px(v):.1f}" y1="{py(90):.1f}" x2="{px(v):.1f}" y2="{YB}"/>')
-    s.append("</g>")
-    # Axes (baseline + y axis), one step stronger
-    s.append(f'<path d="M{X0} {YT} V{YB} H{X1}" fill="none" stroke="{t["axis"]}" stroke-width="1.5"/>')
+    # Gridlines (solid, recessive) at 0/25/50/75/100. The vertical ones stop at the
+    # 90% rule; the strip above it stays clear for its label.
+    s += frame(t, 90)
 
     # +/-2 pt band around the even-burn line (pace.py --margin default)
     band = [(0, 0), (0, 2), (98, 100), (100, 100), (100, 98), (2, 0)]
@@ -256,11 +284,7 @@ def pace(t):
                  f'stroke="{t["bg"]}" stroke-width="3"/>')
 
     # Axis ticks
-    for v in (0, 25, 50, 75, 100):
-        s.append(f'<text class="sans tick mu" x="{X0 - 16}" y="{py(v) + 8:.1f}" text-anchor="end">{v}%</text>')
-        s.append(f'<text class="sans tick mu" x="{px(v):.1f}" y="{YB + 38}" text-anchor="middle">{v}%</text>')
-    s.append(f'<text class="sans axt mu" x="40" y="54">quota used</text>')
-    s.append(f'<text class="sans axt mu" x="{X1}" y="528" text-anchor="end">week elapsed</text>')
+    s += ticks()
 
     # Direct labels
     # threshold label: above the line, right-aligned short of the band
@@ -291,7 +315,97 @@ def pace(t):
 
 
 # --------------------------------------------------------------------------
-# 3. Terminal
+# 3. Early deadline
+# --------------------------------------------------------------------------
+# The README's example: a week that resets 2026-11-25T05:00Z, an early deadline
+# of 2026-11-22T15:00-05:00 (111 h in), read 60 h in with the weekly bar at 35%.
+# pace.py for these inputs: line 36% without the deadline (on pace), 54% with it
+# (19 pts behind). The verdict is ROOM_OPUS when the top-tier bar is on the early
+# line (--top 54) or unknown, as it is for the pace-nudge hook by default; a
+# top-tier bar that is behind too gives ROOM_TOP plus the same Opus push.
+WEEK_H, FINISH_BEFORE_H = 168.0, 0.5
+DEADLINE_H, NOW_H, DL_WEEKLY = 111.0, 60.0, 35.0
+
+
+def deadline(t):
+    W, H = 1280, 560
+    dx = 100.0 * DEADLINE_H / WEEK_H                      # where the user leaves, % of week
+    nowx = 100.0 * NOW_H / WEEK_H
+    early = 100.0 * NOW_H / DEADLINE_H                    # early line at the reading
+    default = 100.0 * NOW_H / (WEEK_H - FINISH_BEFORE_H)  # default line at the reading
+    behind = "%.0f" % (early - DL_WEEKLY)
+    assert abs(DL_WEEKLY - default) <= 2 < early - DL_WEEKLY, "example must be on pace by default, behind early"
+    s = svg_open(
+        W, H,
+        "Early deadline: quota used against week elapsed. The dashed even-burn "
+        "line reaches 100% when the user leaves, about two thirds into the week, "
+        "instead of at the reset; the days after that are shaded as away. A weekly "
+        f"bar at {DL_WEEKLY:.0f}% is on pace for the reset but {behind} points behind the "
+        "early line: verdict ROOM_OPUS while the top-tier bar is on pace or unknown.",
+    )
+    s.append(base_style(t, CHART_STYLE))
+    s.append(card(W, H, t))
+
+    # The days away: nothing is spent here
+    s.append(f'<rect x="{px(dx):.1f}" y="{YT}" width="{X1 - px(dx):.1f}" height="{YB - YT}" '
+             f'fill="{t["band"]}" fill-opacity="{t["band_op"]}"/>')
+    s += frame(t, 100)
+
+    # +/-2 pt band around the early line
+    k = 100.0 / dx
+    band = [(0, 0), (0, 2), (98 / k, 100), (dx, 100), (dx, 98), (2 / k, 0)]
+    d = "M" + " L".join(f"{px(x):.1f} {py(y):.1f}" for x, y in band) + " Z"
+    s.append(f'<path class="avoid-soft" d="{d}" fill="{t["band"]}" fill-opacity="{t["band_op"]}"/>')
+
+    # Default line, to the reset: recessive
+    s.append(f'<line class="avoid" x1="{px(0)}" y1="{py(0)}" x2="{px(100)}" y2="{py(100)}" '
+             f'stroke="{t["axis"]}" stroke-width="2" stroke-dasharray="10 8"/>')
+    # Early line, to the deadline: the reference in force
+    s.append(f'<line class="avoid" x1="{px(0)}" y1="{py(0)}" x2="{px(dx):.1f}" y2="{py(100)}" '
+             f'stroke="{t["muted"]}" stroke-width="2" stroke-dasharray="10 8"/>')
+    # The deadline itself
+    s.append(f'<line class="avoid" x1="{px(dx):.1f}" y1="{YT}" x2="{px(dx):.1f}" y2="{YB}" '
+             f'stroke="{t["muted"]}" stroke-width="2"/>')
+
+    # Weekly bar so far: the pace chart's curve, scaled to end at the reading
+    wk = monotone([x * nowx / KX[-1] for x in KX], [y * DL_WEEKLY / WK_Y[-1] for y in WK_Y])
+    assert all(b[0] >= a[0] and b[1] >= a[1] - 1e-9 for a, b in zip(wk, wk[1:])), "non-monotonic"
+    d = "M" + " L".join(f"{px(x):.1f} {py(y):.1f}" for x, y in wk)
+    s.append(f'<path class="avoid" d="{d}" fill="none" stroke="{t["sage"]}" stroke-width="3" '
+             'stroke-linejoin="round" stroke-linecap="round"/>')
+    # The gap to the early line
+    gx, gt = px(nowx), py(early)
+    s.append(f'<path class="avoid" d="M{gx:.1f} {py(DL_WEEKLY):.1f} V{gt:.1f} M{gx - 7:.1f} {gt:.1f} H{gx + 7:.1f}" '
+             f'fill="none" stroke="{t["sage"]}" stroke-width="2" stroke-linecap="round"/>')
+    s.append(f'<circle cx="{gx:.1f}" cy="{py(DL_WEEKLY):.1f}" r="7" fill="{t["sage"]}" '
+             f'stroke="{t["bg"]}" stroke-width="3"/>')
+
+    s += ticks()
+
+    # Direct labels
+    s.append(f'<text class="sans ann tx" x="{px(dx):.1f}" y="62" text-anchor="middle">'
+             f'<tspan class="labb">you leave</tspan><tspan class="mu"> · the line reaches 100% here</tspan></text>')
+    ax = px((dx + 100) / 2)
+    s.append(f'<text class="sans ann tx" x="{ax:.1f}" y="{py(36):.1f}" text-anchor="middle">away</text>')
+    # muted text on the shade: the band-label colour keeps its contrast in the light theme
+    s.append(f'<text class="sans ann" fill="{t["band_label"]}" x="{ax:.1f}" y="{py(36) + 34:.1f}" '
+             'text-anchor="middle">unused quota expires</text>')
+    # 14 px off the line so descenders clear the band's upper edge
+    s.append(along(52, 52 * k, dx, 100, "with an early deadline", t["band_label"], gap=14))
+    s.append(along(52, 52, 100, 100, "default line", t["band_label"]))
+    s.append(f'<text class="sans lab tx" x="{gx - 18:.1f}" y="{gt - 22:.1f}" text-anchor="end">'
+             f'<tspan class="labb">{behind} pts behind</tspan><tspan class="mu"> · </tspan>'
+             f'<tspan class="mono mu">ROOM_OPUS</tspan></text>')
+    s.append(f'<text class="sans lab tx" x="{gx + 18:.1f}" y="{py(DL_WEEKLY) + 58:.1f}">'
+             f'<tspan class="labb">weekly {DL_WEEKLY:.0f}%</tspan></text>')
+    s.append(f'<text class="sans lab mu" x="{gx + 18:.1f}" y="{py(DL_WEEKLY) + 92:.1f}">on pace for the reset</text>')
+
+    s.append("</svg>")
+    return "\n".join(s) + "\n"
+
+
+# --------------------------------------------------------------------------
+# 4. Terminal
 # --------------------------------------------------------------------------
 TERM_LINES = [
     "$ python3 scripts/pace.py --weekly 49 --top 70 --resets-at 2026-11-25T05:00:00Z",
@@ -362,7 +476,7 @@ def terminal(t):
 
 
 def main():
-    builders = {"hero": hero, "pace": pace, "terminal": terminal}
+    builders = {"hero": hero, "pace": pace, "deadline": deadline, "terminal": terminal}
     for name, fn in builders.items():
         for mode, t in THEMES.items():
             path = os.path.join(OUT, f"{name}-{mode}.svg")
