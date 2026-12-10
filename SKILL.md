@@ -5,7 +5,7 @@ description: Split Claude Code work between a top-tier main session (Mythos / Fa
 
 # Model routing: top-tier main session, Opus workers
 
-_Last updated: 2026-12-08_
+_Last updated: 2026-12-10_
 
 ## Why two tiers
 
@@ -53,6 +53,14 @@ Run it before the first spawn of a task, and again before each further fan-out o
 3. Follow the verdict.
 
 The aim is to use the whole quota and run out about half an hour before it resets: unused quota expires, and running out early locks the work. The script compares each bar with the even-burn line, which rises steadily to 100% at the reset minus `--finish-before` (default 0.5 hours). A bar more than 2 points off the line changes the verdict (`--margin` adjusts this). Usage is read in whole percents and one point is about 1.7 hours of a week, so the margin is what sets the real precision, not the half hour.
+
+**Early deadline.** When the user is away for the tail of the week (a flight, a trip), move the point where the line reaches 100%:
+
+```bash
+python3 ~/.claude/skills/model-routing/scripts/pace.py --set-finish-at 2026-11-22T15:00:00-05:00
+```
+
+It is saved in `finish_at.json` next to `scripts/` and applies to every check, the two hooks included, while it lies inside the current window and has not passed. After that it is ignored (the line goes back to the reset), so it needs no cleanup; `--clear-finish-at` removes it sooner, and `--finish-at <ISO|none>` overrides it for one run. Projections and the "less than a day left" test use the deadline too.
 
 | Verdict | Meaning | What to do |
 |---|---|---|

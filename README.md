@@ -123,6 +123,16 @@ The gate only runs once Claude has already decided to spawn, so it can hold spaw
 - **Weekly bar behind the line:** every prompt gets a short note that flips the default from "spawn only if needed" to "delegate to Opus whenever it helps": sweeps and multi-page research go to Opus subagents, non-trivial work gets one independent Opus review before it is called done, and independent pieces run in parallel. Chat, one-line fixes and single lookups still stay in the main session. The note also counts as the pace check, so the gate lets the spawn through.
 - **Otherwise,** or with no fresh numbers, it prints nothing.
 
+## Leaving before the reset
+
+If you will be away for the end of the week, the quota you want to use has to be spent before you go, not before the reset. Set an early deadline and the even-burn line reaches 100% there instead:
+
+```bash
+python3 ~/.claude/skills/model-routing/scripts/pace.py --set-finish-at 2026-11-22T15:00:00-05:00
+```
+
+It is saved in `finish_at.json` in the skill folder and applies to every check, both hooks included, while it lies inside the current week and has not passed. After that it is ignored and the line goes back to the reset, so there is nothing to clean up. Projections are for the deadline too.
+
 ## Run the script yourself
 
 ```bash
@@ -143,6 +153,8 @@ agents:  up to 7 Opus and 0 top-tier per fan-out (room before back-off: weekly 3
 | `--session`, `--session-resets-at` | Plans with a 5-hour window |
 | `--margin` | Points off the line before the verdict changes (default 2) |
 | `--finish-before` | Hours before the reset at which the line reaches 100% (default 0.5) |
+| `--finish-at` | Early deadline for one run (ISO 8601); `none` ignores the saved one |
+| `--set-finish-at`, `--clear-finish-at` | Save or remove the early deadline used by every later check |
 | `--max-agents`, `--share` | Cap on agents per fan-out (default 10) and the fraction of the remaining room one fan-out may spend (default 0.25) |
 | `--agent-cost`, `--top-agent-cost` | Estimated cost of one subagent: weekly-bar points per Opus agent (default 0.1), top-tier-bar points per top-tier agent (default 1.0) |
 | `--json` | Machine-readable output |

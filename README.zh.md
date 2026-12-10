@@ -125,6 +125,16 @@ git clone https://github.com/Justaboringname/claude-code-model-routing ~/.claude
 - **周条落后时:** 每条消息前面加一小段提示,把默认做法从「需要才开」翻成「能派就派 Opus」:排查和多页调研交给 Opus 子 agent,不算小的改动在说「做完」之前开一个 Opus 独立复核,独立的块并行跑。闲聊、一行修改、单次查找仍在主会话做。这段提示同时算作配速检查,gate 会直接放行。
 - **其他情况,** 或者没有新鲜数据时,它什么都不输出。
 
+## 重置前就要离开时
+
+如果这周的后半段你不在(出差、赶飞机),想用的额度得在走之前花完,而不是在重置之前。设一个提前截止点,匀速线就改成在那里到 100%:
+
+```bash
+python3 ~/.claude/skills/model-routing/scripts/pace.py --set-finish-at 2026-11-22T15:00:00-05:00
+```
+
+它存在 skill 目录下的 `finish_at.json` 里,对之后的每次检查都生效,两个 hook 也算在内。条件是它落在本周之内而且还没过。过了之后自动失效,匀速线回到重置点,不用清理。预测值也按截止点算。
+
 ## 单独跑脚本
 
 ```bash
@@ -145,6 +155,8 @@ agents:  up to 7 Opus and 0 top-tier per fan-out (room before back-off: weekly 3
 | `--session`、`--session-resets-at` | 有 5 小时窗口的套餐 |
 | `--margin` | 偏离匀速线多少个点才改结论(默认 2) |
 | `--finish-before` | 匀速线在重置前几小时到 100%(默认 0.5) |
+| `--finish-at` | 只对这一次生效的提前截止点(ISO 8601);填 `none` 则忽略已保存的 |
+| `--set-finish-at`、`--clear-finish-at` | 保存或删除提前截止点,之后每次检查都用它 |
 | `--max-agents`、`--share` | 每轮最多开几个 agent(默认 10),以及每轮最多花掉剩余余量的多少(默认 0.25) |
 | `--agent-cost`、`--top-agent-cost` | 单个子 agent 的估算开销:一个 Opus agent 占周额度多少个点(默认 0.1),一个顶配 agent 占顶配额度条多少个点(默认 1.0) |
 | `--json` | 输出 JSON |

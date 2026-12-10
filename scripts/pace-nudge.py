@@ -3,7 +3,7 @@
 to delegate real work to Opus subagents, instead of waiting for it to decide to spawn on its own; and while
 the top-tier (Fable/Mythos) bar is ahead of its line, tell a top-tier main session to shrink its own burn.
 
-Last updated: 2026-12-08. Part of the model-routing skill; uses pace.py next to it.
+Last updated: 2026-12-10. Part of the model-routing skill; uses pace.py next to it.
 Register in ~/.claude/settings.json: hooks.UserPromptSubmit, matcher "", timeout 5.
 
 Usage numbers come from the freshest of:
@@ -196,10 +196,12 @@ def top_message(pace, out, top, resets, top_fresh, first):
     runout = ""
     if spent.total_seconds() > 0 and top > 0:
         to_full = spent * (100.0 - top) / top
-        early = resets - (now + to_full)
+        end = datetime.fromisoformat(out["finish_at"]) if out.get("finish_at") else resets
+        early = end - (now + to_full)
         if early.total_seconds() > 0:
-            runout = (" At this pace it runs out around %s local time, %s before the reset, and from then on "
-                      "every session runs on Opus." % (local_time(now + to_full), pace.span(early)))
+            runout = (" At this pace it runs out around %s local time, %s before %s, and from then on "
+                      "every session runs on Opus." % (local_time(now + to_full), pace.span(early),
+                                                       "the user's early deadline" if out.get("finish_at") else "the reset"))
     source = "" if top_fresh else " (read from Token Counter's week meters, may be a few hours old, so if anything low)"
     if first:
         tell = ("Once in this session, which is now: end your reply with one short line telling the user the "
@@ -210,13 +212,14 @@ def top_message(pace, out, top, resets, top_fresh, first):
                 "Never switch the model yourself.")
     return (
         "[model-routing top-tier pace] Weekly top-tier (Fable/Mythos) bar %.0f%%%s vs its even-burn line %.0f%% "
-        "(%.0f pts ahead).%s The user asked (2026-12-08) that the top-tier quota last until the reset instead of running out mid-week. If this session "
+        "(%.0f pts ahead).%s The user asked (2026-12-08) that the top-tier quota last until %s instead of running out mid-week. If this session "
         "runs on a top-tier model, cut its own burn: almost all top-tier spend is the main session's own context "
         "being re-read and re-cached every turn. Hand file sweeps, long documents and logs, web research and "
         "mechanical implementation to Opus subagents (model \"opus\") and keep only their conclusions; read "
         "slices of files rather than whole large ones; don't pull big tool outputs into this context; keep replies "
         "tight. %s"
-        % (top, source, out["line"], top - out["line"], runout, tell))
+        % (top, source, out["line"], top - out["line"], runout,
+           "their early deadline (they are away after it)" if out.get("finish_at") else "the reset", tell))
 
 
 def clear_proactive_stamp(pace, session):
@@ -258,8 +261,13 @@ def proactive_message(out, top):
         "Still answer chat, one-line fixes and single-lookup questions directly: no spawning just to burn quota.%s "
         "This note is this turn's pace check (refreshed every turn), so spawns need no separate pace.py run."
         % (bar["used"], out["line"], out["weekly_behind"],
-           "" if proj is None else ", heading for about %.0f%% at the reset" % proj,
-           out["resets_in"], out["fanout"]["opus"], top_note, extra))
+           "" if proj is None else ", heading for about %.0f%% %s" % (
+               proj, "by the user's early deadline" if out.get("finish_at") else "at the reset"),
+           out["resets_in"] if not out.get("finish_at") else
+           "%s, but the user set an early deadline %s away (%s local): they are away after it, "
+           "so the line reaches 100%% there" % (
+               out["resets_in"], out["finish_in"],
+               datetime.fromisoformat(out["finish_at"]).astimezone().strftime("%a %H:%M")), out["fanout"]["opus"], top_note, extra))
 
 
 def main():

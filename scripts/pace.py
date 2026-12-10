@@ -21,7 +21,17 @@ Each such run also caches its numbers (last_usage.json) for pace-nudge.py,
 the per-prompt hook that flips to proactive Opus delegation while the weekly
 bar is behind the line (verdict ROOM_OPUS, or "proactive" on other verdicts).
 
-Standard library only. Python 3.8+. Last updated: 2026-11-24.
+An early deadline (the user is away for the tail of the week) moves the point
+where the line reaches 100%:
+
+    pace.py --set-finish-at 2026-11-22T15:00:00-05:00   # saved in finish_at.json
+    pace.py --clear-finish-at
+
+It applies to every check (this script and the hooks) while it lies inside the
+current window and has not passed yet; after that it is ignored, so it needs
+no cleanup.
+
+Standard library only. Python 3.8+. Last updated: 2026-12-10.
 """
 import argparse
 import json
@@ -99,6 +109,21 @@ NO_DATA_AGENTS = 5
 def state_dir():
     return os.environ.get("MODEL_ROUTING_STATE_DIR") or os.path.join(
         os.path.expanduser("~"), ".cache", "claude-model-routing")
+
+
+def finish_file():
+    """Where the user-set early deadline lives. Not in state_dir(): pace-gate.py prunes that."""
+    return os.environ.get("MODEL_ROUTING_FINISH_AT_FILE") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "finish_at.json")
+
+
+def saved_finish_at():
+    """The saved early deadline as an aware datetime, or None."""
+    try:
+        with open(finish_file()) as fh:
+            return parse_time(json.load(fh)["finish_at"])
+    except Exception:
+        return None
 
 
 def _write_json(name, payload):
@@ -209,12 +234,16 @@ def fanout(verdict, weekly, top, line, margin, share, cost, top_cost, cap):
 
 def check(weekly, top, resets, now=None, window_days=7.0, finish_before=0.5,
           margin=2.0, session=None, share=0.25, agent_cost=0.1,
-          top_agent_cost=1.0, max_agents=10):
+          top_agent_cost=1.0, max_agents=10, finish_at=None):
     """The pace check as a dict. Shared by main() and pace-nudge.py.
 
     `top` may be None when the top-tier bar is unknown. Raises ValueError when
     `resets` is not within the next window or the window is shorter than
     `finish_before`.
+
+    `finish_at` is an early deadline: the line reaches 100% there instead of at
+    the reset. None reads the saved one (finish_at.json); False means none. It
+    counts only while it is inside this window and still ahead of `now`.
     """
     now = now or datetime.now(timezone.utc)
     window = timedelta(days=window_days)
@@ -225,11 +254,24 @@ def check(weekly, top, resets, now=None, window_days=7.0, finish_before=0.5,
     if target.total_seconds() <= 0:
         raise ValueError("--finish-before must be shorter than the window")
     elapsed = 1.0 - left / window
-    # The even-burn line reaches 100% finish_before hours ahead of the reset.
+    if finish_at is None:
+        finish_at = saved_finish_at()
+    deadline = None
+    # A deadline inside the last finish_before hours would only move the 100% point later: ignore it.
+    if finish_at and resets - window < finish_at < resets - timedelta(hours=finish_before) \
+            and finish_at > now:
+        deadline = finish_at
+        target = deadline - (resets - window)
+    # The even-burn line reaches 100% finish_before hours ahead of the reset,
+    # or at the early deadline when one is set.
     line = min(100.0, 100.0 * (window - left) / target)
+    # Time left to burn in: up to the early deadline when there is one.
+    burn_left = (deadline - now) if deadline else left
 
     def row(name, used):
-        projected = used / elapsed if elapsed >= 0.05 else None
+        # Where the bar ends up at the reset, or at the early deadline, at this rate.
+        projected = ((used * (target / (window - left)) if deadline else used / elapsed)
+                     if elapsed >= 0.05 else None)
         return {"bar": name, "used": used, "line": round(line, 1),
                 "delta": round(used - line, 1) + 0.0,  # + 0.0 turns -0.0 into 0.0
                 "projected": None if projected is None else round(projected, 1)}
@@ -237,13 +279,15 @@ def check(weekly, top, resets, now=None, window_days=7.0, finish_before=0.5,
     rows = [row("weekly", weekly)]
     if top is not None:
         rows.append(row("top-tier", top))
-    verdict = decide(weekly, top, line, left / timedelta(days=1), margin, session)
+    verdict = decide(weekly, top, line, burn_left / timedelta(days=1), margin, session)
     opus_n, top_n, room_w, room_t = fanout(
         verdict, weekly, top, line, margin, share, agent_cost, top_agent_cost,
         max_agents)
     behind = line - weekly
     out = {"elapsed_percent": round(100.0 * elapsed, 1), "resets_in": span(left),
            "line": round(line, 1), "bars": rows, "verdict": verdict,
+           "finish_at": deadline.isoformat() if deadline else None,
+           "finish_in": span(burn_left) if deadline else None,
            "action": VERDICTS[verdict],
            # A nearly full 5-hour window blocks the push whatever the verdict says.
            "proactive": (behind > margin and verdict in PROACTIVE_OK
@@ -284,10 +328,30 @@ def main(argv=None):
                     help="weekly-bar points one Opus subagent costs, estimate (default 0.1)")
     ap.add_argument("--top-agent-cost", type=float, default=1.0,
                     help="top-tier-bar points one top-tier subagent costs, estimate (default 1.0)")
+    ap.add_argument("--finish-at",
+                    help="early deadline for this run (ISO 8601): the line reaches 100%% there "
+                         "instead of at the reset; 'none' ignores the saved one")
+    ap.add_argument("--set-finish-at", metavar="ISO",
+                    help="save an early deadline for every later check, then exit")
+    ap.add_argument("--clear-finish-at", action="store_true",
+                    help="remove the saved early deadline, then exit")
     ap.add_argument("--now", help="override the current time (ISO 8601), for testing")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
+    if args.clear_finish_at:
+        try:
+            os.remove(finish_file())
+        except OSError:
+            pass
+        print("early deadline cleared")
+        return 0
+    if args.set_finish_at:
+        when = parse_time(args.set_finish_at)
+        with open(finish_file(), "w") as fh:
+            json.dump({"finish_at": when.isoformat(), "set_at": time.time()}, fh)
+        print("early deadline saved: %s" % when.isoformat())
+        return 0
     if args.no_usage:
         opus_n = min(NO_DATA_AGENTS, args.max_agents)
         out = {"verdict": "NO_DATA", "action": VERDICTS["NO_DATA"],
@@ -310,11 +374,15 @@ def main(argv=None):
 
     now = parse_time(args.now) if args.now else datetime.now(timezone.utc)
     resets = parse_time(args.resets_at)
+    finish_at = None
+    if args.finish_at:
+        finish_at = False if args.finish_at.lower() == "none" else parse_time(args.finish_at)
     try:
         out = check(args.weekly, args.top, resets, now, window_days=args.window_days,
                     finish_before=args.finish_before, margin=args.margin,
                     session=args.session, share=args.share, agent_cost=args.agent_cost,
-                    top_agent_cost=args.top_agent_cost, max_agents=args.max_agents)
+                    top_agent_cost=args.top_agent_cost, max_agents=args.max_agents,
+                    finish_at=finish_at)
     except ValueError as err:
         ap.error(str(err))
     rows, verdict = out["bars"], out["verdict"]
@@ -332,6 +400,9 @@ def main(argv=None):
         return 0
 
     print("window: %.1f%% elapsed, resets in %s" % (out["elapsed_percent"], out["resets_in"]))
+    if out["finish_at"]:
+        print("deadline: early, the line reaches 100%% in %s (%s); projections are for then"
+              % (out["finish_in"], parse_time(out["finish_at"]).astimezone().strftime("%a %H:%M")))
     print("%-9s %5s %5s %6s %10s" % ("bar", "used", "line", "delta", "projected"))
     for r in rows:
         proj = "n/a" if r["projected"] is None else "%.0f%%" % r["projected"]
